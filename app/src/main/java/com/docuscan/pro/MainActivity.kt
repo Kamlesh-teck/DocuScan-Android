@@ -148,10 +148,10 @@ private fun DocuScanApp(settings: AppSettings) {
         val o = s.opt
         val f = fname(s.name)
         task("Building PDF…") {
-            val bytes = withContext(Dispatchers.Default) { buildPdf(snap.map { renderPage(it, 3000) }, o) }
+            val bytes = withContext(Dispatchers.Default) { buildPdf(snap.map { renderPage(it, 2800) }, o) }
             val uri = withContext(Dispatchers.IO) { saveToDownloads(ctx, "$f.pdf", "application/pdf", bytes) }
             if (settings.autoSave) {
-                val jpgs = withContext(Dispatchers.Default) { snap.map { jpegBytes(renderPage(it, 3000), o.quality) } }
+                val jpgs = withContext(Dispatchers.Default) { snap.map { jpegBytes(renderPage(it, 2800), o.quality) } }
                 withContext(Dispatchers.IO) { lib.save(f, jpgs) }
                 libVer++
             }
@@ -166,7 +166,7 @@ private fun DocuScanApp(settings: AppSettings) {
         val q = s.opt.quality
         task("Saving JPG…") {
             snap.forEachIndexed { i, p ->
-                val bytes = withContext(Dispatchers.Default) { jpegBytes(renderPage(p, 3000), q) }
+                val bytes = withContext(Dispatchers.Default) { jpegBytes(renderPage(p, 2800), q) }
                 val file = if (snap.size > 1) "$f-${i + 1}.jpg" else "$f.jpg"
                 withContext(Dispatchers.IO) { saveToDownloads(ctx, file, "image/jpeg", bytes) }
             }
@@ -180,7 +180,7 @@ private fun DocuScanApp(settings: AppSettings) {
         val q = s.opt.quality
         val nm = fname(s.name)
         task("Saving to library…") {
-            val jpgs = withContext(Dispatchers.Default) { snap.map { jpegBytes(renderPage(it, 3000), q) } }
+            val jpgs = withContext(Dispatchers.Default) { snap.map { jpegBytes(renderPage(it, 2800), q) } }
             withContext(Dispatchers.IO) { lib.save(nm, jpgs) }
             libVer++
             "Saved to library"
