@@ -50,18 +50,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val ctx = LocalContext.current
             val settings = remember { AppSettings(ctx) }
-            val dark = when (settings.theme) {
-                1 -> false
-                2 -> true
-                else -> isSystemInDarkTheme()
-            }
-            MaterialTheme(
-                colorScheme = if (dark) darkColorScheme() else lightColorScheme()
-            ) {
-                Surface(Modifier.fillMaxSize()) { DocuScanApp(settings) }
+            DocuScanTheme(settings.theme) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    DocuScanApp(settings)
+                }
             }
         }
-    }
 }
 
 class ScanState(initOpt: PdfOptions) {
