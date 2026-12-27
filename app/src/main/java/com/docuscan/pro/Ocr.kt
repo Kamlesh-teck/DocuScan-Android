@@ -47,7 +47,7 @@ suspend fun recognizeText(ctx: Context, bmp: Bitmap, lang: OcrLang): String {
                 api.setImage(bmp)
                 api.getUTF8Text() ?: ""
             } finally {
-                api.recycle()
+                api.end()
             }
         }
     }
