@@ -582,11 +582,17 @@ private fun ScanTab(
                         Checkbox(checked = s.opt.date, onCheckedChange = { s.opt = s.opt.copy(date = it) })
                         Text("Add date")
                     }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onPdf) { Text("Download PDF") }
-                        OutlinedButton(onClick = { onJpg(false) }) { Text("Download JPG") }
-                        OutlinedButton(onClick = { onJpg(true) }) { Text("All JPG") }
-                        OutlinedButton(onClick = onSaveLib) { Text("Save to library") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = onPdf, modifier = Modifier.weight(1f)) { Text("PDF") }
+                        OutlinedButton(onClick = onSaveLib, modifier = Modifier.weight(1f)) { Text("Library") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { onImg(false, false) }, modifier = Modifier.weight(1f)) { Text("JPG") }
+                        OutlinedButton(onClick = { onImg(false, true) }, modifier = Modifier.weight(1f)) { Text("PNG") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { onImg(true, false) }, modifier = Modifier.weight(1f)) { Text("All JPG") }
+                        OutlinedButton(onClick = { onImg(true, true) }, modifier = Modifier.weight(1f)) { Text("All PNG") }
                     }
                     TextButton(onClick = onClear) { Text("Clear all pages") }
                 }
