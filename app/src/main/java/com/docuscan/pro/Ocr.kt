@@ -22,35 +22,32 @@ private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine {
     addOnFailureListener { cont.resumeWithException(it) }
 }
 
-// Tesseract ko model ki file folder ke roop mein chahiye: <root>/tessdata/guj.traineddata
-private fun tessRoot(ctx: Context, lang: String): File {
+// Model ko har baar assets se fresh copy karte hain, taaki purani ya adhuri file ki wajah se error na aaye
+private fun tessRoot(ctx: Context): File {
     val root = File(ctx.filesDir, "tess")
     val td = File(root, "tessdata").apply { mkdirs() }
-    val target = File(td, "$lang.traineddata")
-    if (!target.exists() || target.length() == 0L) {
-        ctx.assets.open("tessdata/$lang.traineddata").use { input ->
-            target.outputStream().use { input.copyTo(it) }
-        }
+    val target = File(td, "guj.traineddata")
+    ctx.assets.open("tessdata/guj.traineddata").use { input ->
+        target.outputStream().use { input.copyTo(it) }
     }
     return root
 }
 
 private suspend fun recognizeGujarati(ctx: Context, bmp: Bitmap): String = withContext(Dispatchers.Default) {
-    val root = tessRoot(ctx, "guj")
+    val root = tessRoot(ctx)
     val api = TessBaseAPI()
     try {
-        // tessdata_fast ki files sirf LSTM engine ke saath chalti hain, isliye LSTM mode zaroori hai
-        if (!api.init(root.absolutePath, "guj", 1)) { // 1 = LSTM only engine
+        if (!api.init(root.absolutePath, "guj")) {
             throw IllegalStateException("Gujarati model load nahi hua")
         }
         api.setImage(bmp)
         api.getUTF8Text() ?: ""
     } finally {
-        api.end()
+        api.recycle()
     }
 }
 
-// English aur Hindi: ML Kit (device par). Gujarati: Tesseract (bundled model).
+// English aur Hindi: ML Kit (device par). Gujarati: Tesseract 5 (bundled model).
 suspend fun recognizeText(ctx: Context, bmp: Bitmap, lang: OcrLang): String {
     if (lang == OcrLang.GUJARATI) return recognizeGujarati(ctx, bmp)
 
