@@ -12,17 +12,40 @@ android {
         applicationId = "com.docuscan.pro"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
-    splits {
-    abi {
-        isEnable = true
-        reset()
-        include("arm64-v8a", "armeabi-v7a")
-        isUniversalApk = false
+    // Release signing: GitHub Actions KEYSTORE_PATH etc. set karta hai. Nahi hai to debug key use hoti hai.
+    signingConfigs {
+        create("release") {
+            System.getenv("KEYSTORE_PATH")?.let { path ->
+                storeFile = file(path)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
     }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = if (System.getenv("KEYSTORE_PATH") != null)
+                signingConfigs.getByName("release")
+            else
+                signingConfigs.getByName("debug")
+        }
+    }
+
+    // Har processor type ke liye alag APK: arm64 (zyadatar phones) aur 32-bit
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
     }
 
     buildFeatures { compose = true }
@@ -47,4 +70,5 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.7.0")
 }
