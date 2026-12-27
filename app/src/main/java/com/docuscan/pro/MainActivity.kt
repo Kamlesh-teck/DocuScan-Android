@@ -47,21 +47,28 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
+            val ctx = LocalContext.current
+            val settings = remember { AppSettings(ctx) }
+            val dark = when (settings.theme) {
+                1 -> false
+                2 -> true
+                else -> isSystemInDarkTheme()
+            }
             MaterialTheme(
-                colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
+                colorScheme = if (dark) darkColorScheme() else lightColorScheme()
             ) {
-                Surface(Modifier.fillMaxSize()) { DocuScanApp() }
+                Surface(Modifier.fillMaxSize()) { DocuScanApp(settings) }
             }
         }
     }
 }
 
-class ScanState {
+class ScanState(initOpt: PdfOptions) {
     val pages = mutableStateListOf<EditPage>()
     var cur by mutableIntStateOf(0)
     var zoom by mutableFloatStateOf(1f)
     var name by mutableStateOf("Scan")
-    var opt by mutableStateOf(PdfOptions())
+    var opt by mutableStateOf(initOpt)
     var crop by mutableStateOf<Quad?>(null)   // non-null while the crop screen is open
     var camUri: Uri? = null
     val page: EditPage? get() = pages.getOrNull(cur)
@@ -97,17 +104,17 @@ private fun fname(s: String): String =
     s.trim().ifEmpty { "Scan" }.replace(Regex("""[\\/:*?"<>|]"""), "-")
 
 @Composable
-private fun DocuScanApp() {
+private fun DocuScanApp(settings: AppSettings) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
     val lib = remember { Library(ctx) }
-    val s = remember { ScanState() }
-    var tab by rememberSaveable { mutableStateOf(0) }          // 0 Scan, 1 Library, 2 Text
+    val s = remember { ScanState(PdfOptions(letter = settings.letter, quality = settings.quality)) }
+    var tab by rememberSaveable { mutableStateOf(0) }          // 0 Scan, 1 Library, 2 Text, 3 Settings
     var busy by remember { mutableStateOf<String?>(null) }
     var libVer by remember { mutableStateOf(0) }
     var ocrText by rememberSaveable { mutableStateOf("") }
-    var ocrLatin by rememberSaveable { mutableStateOf(true) }
+    var ocrLang by rememberSaveable { mutableStateOf(OcrLang.LATIN) }
 
     fun task(label: String, block: suspend () -> String?) {
         scope.launch {
@@ -143,6 +150,11 @@ private fun DocuScanApp() {
         task("Building PDF…") {
             val bytes = withContext(Dispatchers.Default) { buildPdf(snap.map { renderPage(it, 3000) }, o) }
             val uri = withContext(Dispatchers.IO) { saveToDownloads(ctx, "$f.pdf", "application/pdf", bytes) }
+            if (settings.autoSave) {
+                val jpgs = withContext(Dispatchers.Default) { snap.map { jpegBytes(renderPage(it, 3000), o.quality) } }
+                withContext(Dispatchers.IO) { lib.save(f, jpgs) }
+                libVer++
+            }
             if (uri != null) "PDF saved to Downloads" else "Could not save the file"
         }
     }
@@ -169,7 +181,7 @@ private fun DocuScanApp() {
         val nm = fname(s.name)
         task("Saving to library…") {
             val jpgs = withContext(Dispatchers.Default) { snap.map { jpegBytes(renderPage(it, 3000), q) } }
-            lib.save(nm, jpgs)
+            withContext(Dispatchers.IO) { lib.save(nm, jpgs) }
             libVer++
             "Saved to library"
         }
@@ -229,14 +241,14 @@ private fun DocuScanApp() {
     fun runOcr(all: Boolean) {
         val snap = if (all) s.pages.toList() else listOfNotNull(s.page)
         if (snap.isEmpty()) return
-        val lang = if (ocrLatin) OcrLang.LATIN else OcrLang.DEVANAGARI
+        val lang = ocrLang
         task("Reading text…") {
             val out = ArrayList<String>()
             snap.forEach { p ->
                 val bmp = withContext(Dispatchers.Default) {
                     renderPage(p.copy(filter = Filter.ORIG, bright = 100, contrast = 100), 2200)
                 }
-                out.add(recognizeText(bmp, lang).trim())
+                out.add(recognizeText(ctx, bmp, lang).trim())
             }
             ocrText = out.joinToString("\n\n--- page break ---\n\n")
             "Text extracted"
@@ -275,15 +287,17 @@ private fun DocuScanApp() {
         return
     }
 
+    val tabs = listOf("Scan" to "▢", "Library" to "☰", "Text" to "Aa", "Settings" to "⚙")
+
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
         bottomBar = {
             NavigationBar {
-                listOf("Scan", "Library", "Text").forEachIndexed { i, label ->
+                tabs.forEachIndexed { i, (label, icon) ->
                     NavigationBarItem(
                         selected = tab == i,
                         onClick = { tab = i },
-                        icon = { Text(label.first().toString(), style = MaterialTheme.typography.titleMedium) },
+                        icon = { Text(icon, style = MaterialTheme.typography.titleMedium) },
                         label = { Text(label) }
                     )
                 }
@@ -338,13 +352,20 @@ private fun DocuScanApp() {
                         libVer++
                     }
                 )
-                else -> TextTab(
+                2 -> TextTab(
                     text = ocrText,
                     onText = { ocrText = it },
-                    latin = ocrLatin,
-                    onLatin = { ocrLatin = it },
+                    lang = ocrLang,
+                    onLang = { ocrLang = it },
                     onRead = { all -> runOcr(all) },
                     onTxt = { saveTxt() }
+                )
+                else -> SettingsTab(
+                    settings = settings,
+                    onWipe = {
+                        lib.list().forEach { lib.delete(it) }
+                        libVer++
+                    }
                 )
             }
         }
