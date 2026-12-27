@@ -135,8 +135,8 @@ private fun Thumb(file: File) {
 fun TextTab(
     text: String,
     onText: (String) -> Unit,
-    latin: Boolean,
-    onLatin: (Boolean) -> Unit,
+    lang: OcrLang,
+    onLang: (OcrLang) -> Unit,
     onRead: (Boolean) -> Unit,
     onTxt: () -> Unit
 ) {
@@ -146,15 +146,16 @@ fun TextTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = latin, onClick = { onLatin(true) }, label = { Text("English") })
-            FilterChip(selected = !latin, onClick = { onLatin(false) }, label = { Text("Hindi") })
+            FilterChip(selected = lang == OcrLang.LATIN, onClick = { onLang(OcrLang.LATIN) }, label = { Text("English") })
+            FilterChip(selected = lang == OcrLang.DEVANAGARI, onClick = { onLang(OcrLang.DEVANAGARI) }, label = { Text("Hindi") })
+            FilterChip(selected = lang == OcrLang.GUJARATI, onClick = { onLang(OcrLang.GUJARATI) }, label = { Text("Gujarati") })
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { onRead(false) }) { Text("Read current page") }
             OutlinedButton(onClick = { onRead(true) }) { Text("Read all") }
         }
         Text(
-            "Text is read on this device with Google ML Kit. Gujarati is not supported by ML Kit, so it is not available yet.",
+            "English aur Hindi Google ML Kit se, Gujarati Tesseract se device par padha jata hai. Internet ki zaroorat nahi.",
             style = MaterialTheme.typography.bodySmall
         )
         OutlinedTextField(
