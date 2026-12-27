@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -192,7 +193,9 @@ private fun DocuScanApp() {
             val bytes = withContext(Dispatchers.Default) {
                 buildPdf((0 until d.count).map { BitmapFactory.decodeFile(lib.pageFile(d, it).path) }, PdfOptions())
             }
-            val uri = withContext(Dispatchers.IO) { saveToDownloads(ctx, fname(d.name) + ".pdf", "application/pdf", bytes) }
+            val uri = withContext(Dispatchers.IO) {
+                saveToDownloads(ctx, fname(d.name) + ".pdf", "application/pdf", bytes)
+            }
             if (uri != null) "PDF saved to Downloads" else "Could not save the file"
         }
     }
@@ -246,7 +249,7 @@ private fun DocuScanApp() {
         val nm = fname(s.name)
         task("Saving TXT…") {
             val uri = withContext(Dispatchers.IO) {
-                saveToDownloads(ctx, "$nm.txt", "text/plain", t.toByteArray())
+                saveToDownloads(ctx, "$nm.txt", "text/plain", t.toByteArray(Charsets.UTF_8))
             }
             if (uri != null) "TXT saved to Downloads" else "Could not save the file"
         }
