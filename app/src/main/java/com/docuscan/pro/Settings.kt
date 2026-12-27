@@ -41,8 +41,8 @@ fun SettingsTab(settings: AppSettings, onWipe: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Theme", style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("System", "Light", "Dark").forEachIndexed { i, label ->
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("System", "Light", "Dark", "Green", "Red").forEachIndexed { i, label ->
                 FilterChip(
                     selected = settings.theme == i,
                     onClick = { settings.theme = i },
