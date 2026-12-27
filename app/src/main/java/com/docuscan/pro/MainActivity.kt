@@ -2,6 +2,7 @@ package com.docuscan.pro
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Bundle
@@ -12,6 +13,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -22,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -46,9 +49,30 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             ) {
-                Surface(Modifier.fillMaxSize()) { DocuScanScreen() }
+                Surface(Modifier.fillMaxSize()) { App() }
             }
         }
+    }
+}
+
+class ScanState {
+    val pages = mutableStateListOf<EditPage>()
+    var cur by mutableIntStateOf(0)
+    var zoom by mutableFloatStateOf(1f)
+    var name by mutableStateOf("Scan")
+    var opt by mutableStateOf(PdfOptions())
+    var crop by mutableStateOf<Quad?>(null)   // non-null while the crop screen is open
+    var camUri: Uri? = null
+    val page: EditPage? get() = pages.getOrNull(cur)
+
+    fun update(f: (EditPage) -> EditPage) {
+        val p = page ?: return
+        pages[cur] = f(p)
+    }
+
+    fun zoomBy(d: Int) {
+        val i = ZOOMS.indexOf(zoom).let { if (it < 0) 2 else it }
+        zoom = ZOOMS[(i + d).coerceIn(0, ZOOMS.lastIndex)]
     }
 }
 
@@ -58,13 +82,12 @@ private fun newCameraUri(ctx: Context): Uri {
     return FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
 }
 
-// Full-resolution decode, capped at 3600 px like the HTML version; EXIF rotation is applied by ImageDecoder
+// Full-resolution decode, capped at 3600 px. EXIF rotation is applied by ImageDecoder.
 private suspend fun loadPage(ctx: Context, uri: Uri): EditPage = withContext(Dispatchers.IO) {
     val bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { dec, info, _ ->
         dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        val s = info.size
-        val k = min(1f, 3600f / max(s.width, s.height))
-        if (k < 1f) dec.setTargetSize((s.width * k).roundToInt(), (s.height * k).roundToInt())
+        val k = min(1f, 3600f / max(info.size.width, info.size.height))
+        if (k < 1f) dec.setTargetSize((info.size.width * k).roundToInt(), (info.size.height * k).roundToInt())
     }
     EditPage(bmp)
 }
@@ -73,294 +96,463 @@ private fun fname(s: String): String =
     s.trim().ifEmpty { "Scan" }.replace(Regex("""[\\/:*?"<>|]"""), "-")
 
 @Composable
-fun DocuScanScreen() {
+private fun App() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
-    val pages = remember { mutableStateListOf<EditPage>() }
-    var cur by remember { mutableIntStateOf(0) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var preview by remember { mutableStateOf<Bitmap?>(null) }
+    val lib = remember { Library(ctx) }
+    val s = remember { ScanState() }
+    var tab by rememberSaveable { mutableStateOf(0) }          // 0 Scan, 1 Library, 2 Text
     var busy by remember { mutableStateOf<String?>(null) }
-    var camUri by remember { mutableStateOf<Uri?>(null) }
-    var name by remember { mutableStateOf("Scan") }
-    var opt by remember { mutableStateOf(PdfOptions()) }
-    val page = pages.getOrNull(cur)
+    var libVer by remember { mutableStateOf(0) }
+    var ocrText by rememberSaveable { mutableStateOf("") }
+    var ocrLatin by rememberSaveable { mutableStateOf(true) }
 
-    fun setPage(f: (EditPage) -> EditPage) {
-        if (cur in pages.indices) pages[cur] = f(pages[cur])
-    }
-    fun addPages(list: List<EditPage>) {
-        pages.addAll(list)
-        cur = pages.size - 1
-    }
-    fun zoomBy(d: Int) {
-        val i = ZOOMS.indexOf(zoom).let { if (it < 0) 2 else it }
-        zoom = ZOOMS[(i + d).coerceIn(0, ZOOMS.lastIndex)]
-    }
-    fun task(label: String, block: suspend () -> String) = scope.launch {
-        busy = label
-        val msg = try { block() } catch (e: Exception) { "Error: ${e.message ?: "unknown"}" }
-        busy = null
-        snack.showSnackbar(msg)
-    }
-    fun exportJpg(all: Boolean) {
-        val snap = if (all) pages.toList() else listOfNotNull(page)
-        if (snap.isEmpty()) return
-        val f = fname(name)
-        val q = opt.quality
-        task("Saving JPG…") {
-            var n = 0
-            snap.forEachIndexed { i, p ->
-                val bytes = withContext(Dispatchers.Default) { jpegBytes(renderPage(p, 3000), q) }
-                val file = if (snap.size > 1) "$f-${i + 1}.jpg" else "$f.jpg"
-                withContext(Dispatchers.IO) { saveToDownloads(ctx, file, "image/jpeg", bytes) }
-                n++
-            }
-            "$n JPG saved to Downloads"
+    fun task(label: String, block: suspend () -> String?) {
+        scope.launch {
+            busy = label
+            val msg = try { block() } catch (e: Exception) { "Error: ${e.message ?: "unknown"}" }
+            busy = null
+            if (msg != null) snack.showSnackbar(msg)
         }
     }
 
-    // Camera: full-resolution photo through the system camera app
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = camUri
+        val uri = s.camUri
         if (ok && uri != null) task("Adding photo…") {
-            addPages(listOf(loadPage(ctx, uri)))
+            s.pages.add(loadPage(ctx, uri))
+            s.cur = s.pages.size - 1
             "Page added"
         }
     }
-    // Gallery: one or more images
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         if (uris.isNotEmpty()) task("Importing…") {
             val list = uris.map { loadPage(ctx, it) }
-            addPages(list)
+            s.pages.addAll(list)
+            s.cur = s.pages.size - 1
             "${list.size} page(s) added"
         }
     }
 
-    // Preview: re-render when the page or zoom level changes. A short delay skips the
-    // intermediate values of a fast slider drag, so the work is not queued up.
-    LaunchedEffect(page, zoom > 1f) {
-        if (page == null) { preview = null; return@LaunchedEffect }
-        delay(60)
-        preview = withContext(Dispatchers.Default) { renderPage(page, if (zoom > 1f) 1600 else 1000) }
+    fun exportPdf() {
+        val snap = s.pages.toList()
+        if (snap.isEmpty()) return
+        val o = s.opt
+        val f = fname(s.name)
+        task("Building PDF…") {
+            val bytes = withContext(Dispatchers.Default) { buildPdf(snap.map { renderPage(it, 3000) }, o) }
+            val uri = withContext(Dispatchers.IO) { saveToDownloads(ctx, "$f.pdf", "application/pdf", bytes) }
+            if (uri != null) "PDF saved to Downloads" else "Could not save the file"
+        }
     }
 
-    Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
-        Column(
-            Modifier
-                .padding(pad)
-                .padding(14.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text("DocuScan Pro", style = MaterialTheme.typography.headlineMedium)
-
-            busy?.let {
-                Column {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text(it, style = MaterialTheme.typography.bodySmall)
-                }
+    fun exportJpg(all: Boolean) {
+        val snap = if (all) s.pages.toList() else listOfNotNull(s.page)
+        if (snap.isEmpty()) return
+        val f = fname(s.name)
+        val q = s.opt.quality
+        task("Saving JPG…") {
+            snap.forEachIndexed { i, p ->
+                val bytes = withContext(Dispatchers.Default) { jpegBytes(renderPage(p, 3000), q) }
+                val file = if (snap.size > 1) "$f-${i + 1}.jpg" else "$f.jpg"
+                withContext(Dispatchers.IO) { saveToDownloads(ctx, file, "image/jpeg", bytes) }
             }
+            "${snap.size} JPG saved to Downloads"
+        }
+    }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    val u = newCameraUri(ctx)
-                    camUri = u
-                    takePhoto.launch(u)
-                }) { Text("Take photo") }
-                OutlinedButton(onClick = {
-                    pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }) { Text("Upload images") }
+    fun saveLib() {
+        val snap = s.pages.toList()
+        if (snap.isEmpty()) return
+        val q = s.opt.quality
+        val nm = fname(s.name)
+        task("Saving to library…") {
+            val jpgs = withContext(Dispatchers.Default) { snap.map { jpegBytes(renderPage(it, 3000), q) } }
+            lib.save(nm, jpgs)
+            libVer++
+            "Saved to library"
+        }
+    }
+
+    fun openDoc(d: Doc) {
+        task("Opening…") {
+            val list = withContext(Dispatchers.IO) {
+                (0 until d.count).map { EditPage(BitmapFactory.decodeFile(lib.pageFile(d, it).path)) }
             }
-            Text(
-                "Camera access is only used by the camera app you open. Images never leave your device.",
-                style = MaterialTheme.typography.bodySmall
-            )
+            s.pages.addAll(list)
+            s.cur = s.pages.size - 1
+            s.name = d.name
+            tab = 0
+            "Pages added"
+        }
+    }
 
-            if (page == null) {
-                Text("No pages yet. Take a photo or upload images to start.")
+    fun pdfDoc(d: Doc) {
+        task("Building PDF…") {
+            val bytes = withContext(Dispatchers.Default) {
+                buildPdf((0 until d.count).map { BitmapFactory.decodeFile(lib.pageFile(d, it).path) }, PdfOptions())
+            }
+            val uri = withContext(Dispatchers.IO) { saveToDownloads(ctx, fname(d.name) + ".pdf", "application/pdf", bytes) }
+            if (uri != null) "PDF saved to Downloads" else "Could not save the file"
+        }
+    }
+
+    fun autoCrop() {
+        val pg = s.page ?: return
+        task("Finding page…") {
+            val q = withContext(Dispatchers.Default) { detectQuad(pg.source) }
+            if (q != null) {
+                s.crop = q
+                "Page mil gaya. Corners adjust karo, phir Apply karo."
             } else {
-                // Preview with zoom
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            OutlinedButton(onClick = { zoomBy(-1) }) { Text("−") }
-                            Text(
-                                if (zoom == 1f) "Fit" else "${(zoom * 100).roundToInt()}%",
-                                modifier = Modifier.padding(horizontal = 12.dp)
-                            )
-                            OutlinedButton(onClick = { zoomBy(1) }) { Text("+") }
-                            TextButton(onClick = { zoom = 1f }) { Text("Fit") }
-                        }
-                        BoxWithConstraints(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(440.dp)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        ) {
-                            val fitW = maxWidth
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .horizontalScroll(rememberScrollState()),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                preview?.let {
-                                    Image(
-                                        bitmap = it.asImageBitmap(),
-                                        contentDescription = "Page preview",
-                                        contentScale = ContentScale.FillWidth,
-                                        modifier = Modifier.width(if (zoom == 1f) fitW else fitW * zoom)
-                                    )
-                                }
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { if (cur > 0) cur-- }) { Text("‹") }
-                            Text(
-                                "Page ${cur + 1} / ${pages.size}",
-                                modifier = Modifier.weight(1f),
-                                textAlign = TextAlign.Center
-                            )
-                            TextButton(onClick = { if (cur < pages.lastIndex) cur++ }) { Text("›") }
-                        }
-                    }
-                }
+                s.crop = defaultQuad()
+                "Page edge clear nahi mila. 4 corners khud drag karo."
+            }
+        }
+    }
 
-                // Edit
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Edit page", style = MaterialTheme.typography.titleMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { setPage { it.copy(rot = (it.rot + 270) % 360) } }) { Text("Rotate L") }
-                            OutlinedButton(onClick = { setPage { it.copy(rot = (it.rot + 90) % 360) } }) { Text("Rotate R") }
-                            OutlinedButton(onClick = {
-                                pages.removeAt(cur)
-                                cur = max(0, cur - 1)
-                            }) { Text("Delete") }
+    fun applyCrop(q: Quad) {
+        val pg = s.page ?: return
+        val idx = s.cur
+        task("Straightening…") {
+            val full = isFullQuad(q)
+            val warp = if (full) null else withContext(Dispatchers.Default) { warpQuad(pg.source, q) }
+            s.pages[idx] = pg.copy(quad = if (full) null else q, warp = warp)
+            s.crop = null
+            "Crop applied"
+        }
+    }
+
+    fun runOcr(all: Boolean) {
+        val snap = if (all) s.pages.toList() else listOfNotNull(s.page)
+        if (snap.isEmpty()) return
+        val lang = if (ocrLatin) OcrLang.LATIN else OcrLang.DEVANAGARI
+        task("Reading text…") {
+            val out = ArrayList<String>()
+            snap.forEach { p ->
+                val bmp = withContext(Dispatchers.Default) {
+                    renderPage(p.copy(filter = Filter.ORIG, bright = 100, contrast = 100), 2200)
+                }
+                out.add(recognizeText(bmp, lang).trim())
+            }
+            ocrText = out.joinToString("\n\n--- page break ---\n\n")
+            "Text extracted"
+        }
+    }
+
+    fun saveTxt() {
+        val t = ocrText
+        if (t.isBlank()) return
+        val nm = fname(s.name)
+        task("Saving TXT…") {
+            val uri = withContext(Dispatchers.IO) {
+                saveToDownloads(ctx, "$nm.txt", "text/plain", t.toByteArray())
+            }
+            if (uri != null) "TXT saved to Downloads" else "Could not save the file"
+        }
+    }
+
+    // Full-screen crop editor
+    val cropQ = s.crop
+    val pg = s.page
+    if (cropQ != null && pg != null) {
+        Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
+            Box(Modifier.padding(pad)) {
+                CropScreen(
+                    source = pg.source,
+                    quad = cropQ,
+                    busy = busy,
+                    onQuad = { s.crop = it },
+                    onAuto = { autoCrop() },
+                    onApply = { s.crop?.let { applyCrop(it) } },
+                    onCancel = { s.crop = null }
+                )
+            }
+        }
+        return
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snack) },
+        bottomBar = {
+            NavigationBar {
+                listOf("Scan", "Library", "Text").forEachIndexed { i, label ->
+                    NavigationBarItem(
+                        selected = tab == i,
+                        onClick = { tab = i },
+                        icon = { Text(label.first().toString(), style = MaterialTheme.typography.titleMedium) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            busy?.let { label ->
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
+            }
+            when (tab) {
+                0 -> ScanTab(
+                    s = s,
+                    onTakePhoto = {
+                        val u = newCameraUri(ctx)
+                        s.camUri = u
+                        takePhoto.launch(u)
+                    },
+                    onPick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onCrop = { s.crop = s.page?.quad ?: defaultQuad() },
+                    onPdf = { exportPdf() },
+                    onJpg = { all -> exportJpg(all) },
+                    onSaveLib = { saveLib() },
+                    onDelete = {
+                        if (s.pages.isNotEmpty()) {
+                            s.pages.removeAt(s.cur)
+                            s.cur = max(0, s.cur - 1)
                         }
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(
-                                Filter.ORIG to "Original",
-                                Filter.ENH to "Colour enhance",
-                                Filter.E2 to "Soft enhance",
-                                Filter.GRAY to "Grayscale",
-                                Filter.BW to "Black & white"
-                            ).forEach { (f, label) ->
-                                FilterChip(
-                                    selected = page.filter == f,
-                                    onClick = { setPage { it.copy(filter = f) } },
-                                    label = { Text(label) }
+                    },
+                    onClear = {
+                        s.pages.clear()
+                        s.cur = 0
+                        s.name = "Scan"
+                    }
+                )
+                1 -> LibraryTab(
+                    lib = lib,
+                    version = libVer,
+                    onOpen = { openDoc(it) },
+                    onPdf = { pdfDoc(it) },
+                    onFav = {
+                        lib.writeMeta(it.copy(fav = !it.fav))
+                        libVer++
+                    },
+                    onRename = { d, n ->
+                        lib.writeMeta(d.copy(name = n))
+                        libVer++
+                    },
+                    onDelete = {
+                        lib.delete(it)
+                        libVer++
+                    }
+                )
+                else -> TextTab(
+                    text = ocrText,
+                    onText = { ocrText = it },
+                    latin = ocrLatin,
+                    onLatin = { ocrLatin = it },
+                    onRead = { all -> runOcr(all) },
+                    onTxt = { saveTxt() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanTab(
+    s: ScanState,
+    onTakePhoto: () -> Unit,
+    onPick: () -> Unit,
+    onCrop: () -> Unit,
+    onPdf: () -> Unit,
+    onJpg: (Boolean) -> Unit,
+    onSaveLib: () -> Unit,
+    onDelete: () -> Unit,
+    onClear: () -> Unit
+) {
+    val page = s.page
+    var preview by remember { mutableStateOf<Bitmap?>(null) }
+    val hi = s.zoom > 1f
+
+    // Re-render after a short pause, so a fast slider drag does not queue up heavy work
+    LaunchedEffect(page, hi) {
+        if (page == null) {
+            preview = null
+            return@LaunchedEffect
+        }
+        delay(60)
+        preview = withContext(Dispatchers.Default) { renderPage(page, if (hi) 1600 else 1000) }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(14.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onTakePhoto) { Text("Take photo") }
+            OutlinedButton(onClick = onPick) { Text("Upload") }
+        }
+        Text("Images never leave your device.", style = MaterialTheme.typography.bodySmall)
+
+        if (page == null) {
+            Text("No pages yet. Take a photo or upload images to start.")
+        } else {
+            // Preview with buttons and pinch zoom
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(onClick = { s.zoomBy(-1) }) { Text("−") }
+                        Text(
+                            if (s.zoom == 1f) "Fit" else "${(s.zoom * 100).roundToInt()}%",
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                        OutlinedButton(onClick = { s.zoomBy(1) }) { Text("+") }
+                        TextButton(onClick = { s.zoom = 1f }) { Text("Fit") }
+                    }
+                    BoxWithConstraints(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(440.dp)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        val fitW = maxWidth
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTransformGestures { _, _, z, _ ->
+                                        s.zoom = (s.zoom * z).coerceIn(0.5f, 4f)
+                                    }
+                                }
+                                .verticalScroll(rememberScrollState())
+                                .horizontalScroll(rememberScrollState()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            preview?.let {
+                                Image(
+                                    bitmap = it.asImageBitmap(),
+                                    contentDescription = "Page preview",
+                                    contentScale = ContentScale.FillWidth,
+                                    modifier = Modifier.width(fitW * s.zoom)
                                 )
                             }
                         }
-                        Text("Brightness ${page.bright}")
-                        Slider(
-                            value = page.bright.toFloat(),
-                            onValueChange = { v -> setPage { it.copy(bright = v.roundToInt()) } },
-                            valueRange = 50f..150f
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { if (s.cur > 0) s.cur-- }) { Text("‹") }
+                        Text(
+                            "Page ${s.cur + 1} / ${s.pages.size}",
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Center
                         )
-                        Text("Contrast ${page.contrast}")
-                        Slider(
-                            value = page.contrast.toFloat(),
-                            onValueChange = { v -> setPage { it.copy(contrast = v.roundToInt()) } },
-                            valueRange = 50f..200f
-                        )
+                        TextButton(onClick = { if (s.cur < s.pages.lastIndex) s.cur++ }) { Text("›") }
                     }
                 }
+            }
 
-                // Export
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Export", style = MaterialTheme.typography.titleMedium)
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            label = { Text("File name") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(selected = !opt.letter, onClick = { opt = opt.copy(letter = false) }, label = { Text("A4") })
-                            FilterChip(selected = opt.letter, onClick = { opt = opt.copy(letter = true) }, label = { Text("Letter") })
-                            FilterChip(selected = !opt.landscape, onClick = { opt = opt.copy(landscape = false) }, label = { Text("Portrait") })
-                            FilterChip(selected = opt.landscape, onClick = { opt = opt.copy(landscape = true) }, label = { Text("Landscape") })
-                        }
-                        Text("Margin ${opt.marginMm.roundToInt()} mm")
-                        Slider(
-                            value = opt.marginMm,
-                            onValueChange = { opt = opt.copy(marginMm = it) },
-                            valueRange = 0f..30f
-                        )
-                        Text("Quality ${opt.quality}")
-                        Slider(
-                            value = opt.quality.toFloat(),
-                            onValueChange = { opt = opt.copy(quality = it.roundToInt()) },
-                            valueRange = 30f..100f
-                        )
-                        OutlinedTextField(
-                            value = opt.watermark,
-                            onValueChange = { opt = opt.copy(watermark = it) },
-                            label = { Text("Watermark text") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = opt.header,
-                            onValueChange = { opt = opt.copy(header = it) },
-                            label = { Text("Header text") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = opt.password,
-                            onValueChange = { opt = opt.copy(password = it) },
-                            label = { Text("Password (optional)") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            "A PDF password only deters casual opening. It is not strong encryption.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = opt.pageNumbers, onCheckedChange = { opt = opt.copy(pageNumbers = it) })
-                            Text("Page numbers")
-                            Spacer(Modifier.width(12.dp))
-                            Checkbox(checked = opt.date, onCheckedChange = { opt = opt.copy(date = it) })
-                            Text("Add date")
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {
-                                val snap = pages.toList()
-                                val o = opt
-                                val f = fname(name)
-                                task("Building PDF…") {
-                                    val bytes = withContext(Dispatchers.Default) {
-                                        buildPdf(snap.map { renderPage(it, 3000) }, o)
-                                    }
-                                    val uri = withContext(Dispatchers.IO) {
-                                        saveToDownloads(ctx, "$f.pdf", "application/pdf", bytes)
-                                    }
-                                    if (uri != null) "PDF saved to Downloads" else "Could not save the file"
-                                }
-                            }) { Text("Download PDF") }
-                            OutlinedButton(onClick = { exportJpg(false) }) { Text("Download JPG") }
-                            OutlinedButton(onClick = { exportJpg(true) }) { Text("Download all JPG") }
-                        }
-                        TextButton(onClick = {
-                            pages.clear()
-                            cur = 0
-                        }) { Text("Clear all pages") }
+            // Edit
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Edit page", style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { s.update { it.copy(rot = (it.rot + 270) % 360) } }) { Text("Rotate L") }
+                        OutlinedButton(onClick = { s.update { it.copy(rot = (it.rot + 90) % 360) } }) { Text("Rotate R") }
+                        Button(onClick = onCrop) { Text("Crop") }
+                        OutlinedButton(onClick = onDelete) { Text("Delete") }
                     }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            Filter.ORIG to "Original",
+                            Filter.ENH to "Colour enhance",
+                            Filter.E2 to "Soft enhance",
+                            Filter.GRAY to "Grayscale",
+                            Filter.BW to "Black & white"
+                        ).forEach { (f, label) ->
+                            FilterChip(
+                                selected = page.filter == f,
+                                onClick = { s.update { it.copy(filter = f) } },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    Text("Brightness ${page.bright}")
+                    Slider(
+                        value = page.bright.toFloat(),
+                        onValueChange = { v -> s.update { it.copy(bright = v.roundToInt()) } },
+                        valueRange = 50f..150f
+                    )
+                    Text("Contrast ${page.contrast}")
+                    Slider(
+                        value = page.contrast.toFloat(),
+                        onValueChange = { v -> s.update { it.copy(contrast = v.roundToInt()) } },
+                        valueRange = 50f..200f
+                    )
+                }
+            }
+
+            // Export
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Export", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = s.name,
+                        onValueChange = { s.name = it },
+                        label = { Text("File name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = !s.opt.letter, onClick = { s.opt = s.opt.copy(letter = false) }, label = { Text("A4") })
+                        FilterChip(selected = s.opt.letter, onClick = { s.opt = s.opt.copy(letter = true) }, label = { Text("Letter") })
+                        FilterChip(selected = !s.opt.landscape, onClick = { s.opt = s.opt.copy(landscape = false) }, label = { Text("Portrait") })
+                        FilterChip(selected = s.opt.landscape, onClick = { s.opt = s.opt.copy(landscape = true) }, label = { Text("Landscape") })
+                    }
+                    Text("Margin ${s.opt.marginMm.roundToInt()} mm")
+                    Slider(
+                        value = s.opt.marginMm,
+                        onValueChange = { s.opt = s.opt.copy(marginMm = it) },
+                        valueRange = 0f..30f
+                    )
+                    Text("Quality ${s.opt.quality}")
+                    Slider(
+                        value = s.opt.quality.toFloat(),
+                        onValueChange = { s.opt = s.opt.copy(quality = it.roundToInt()) },
+                        valueRange = 30f..100f
+                    )
+                    OutlinedTextField(
+                        value = s.opt.watermark,
+                        onValueChange = { s.opt = s.opt.copy(watermark = it) },
+                        label = { Text("Watermark text") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = s.opt.header,
+                        onValueChange = { s.opt = s.opt.copy(header = it) },
+                        label = { Text("Header text") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = s.opt.password,
+                        onValueChange = { s.opt = s.opt.copy(password = it) },
+                        label = { Text("Password (optional)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "A PDF password only deters casual opening. It is not strong encryption.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = s.opt.pageNumbers, onCheckedChange = { s.opt = s.opt.copy(pageNumbers = it) })
+                        Text("Page numbers")
+                        Spacer(Modifier.width(12.dp))
+                        Checkbox(checked = s.opt.date, onCheckedChange = { s.opt = s.opt.copy(date = it) })
+                        Text("Add date")
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onPdf) { Text("Download PDF") }
+                        OutlinedButton(onClick = { onJpg(false) }) { Text("Download JPG") }
+                        OutlinedButton(onClick = { onJpg(true) }) { Text("All JPG") }
+                        OutlinedButton(onClick = onSaveLib) { Text("Save to library") }
+                    }
+                    TextButton(onClick = onClear) { Text("Clear all pages") }
                 }
             }
         }
