@@ -3,11 +3,14 @@ package com.docuscan.pro
 import android.graphics.Bitmap
 import android.graphics.PointF
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 // Crop corners TL, TR, BR, BL in PERCENT of image size
 typealias Quad = List<PointF>
@@ -23,23 +26,17 @@ fun isFullQuad(q: Quad): Boolean {
 private fun pu(a: ByteArray, i: Int): Int = a[i].toInt() and 0xFF
 private fun pc(v: Double): Byte = v.roundToInt().coerceIn(0, 255).toByte()
 
-// ---------- auto crop: port of detectQuad ----------
-fun detectQuad(src: Bitmap): Quad? {
-    val k = 300f / max(src.width, src.height)
-    val w = max(1, (src.width * k).roundToInt())
-    val h = max(1, (src.height * k).roundToInt())
-    val small = Bitmap.createScaledBitmap(src, w, h, true)
-    val px = small.toRgb()
-    val n = w * h
-
-    val Y = IntArray(n) { (.299 * pu(px, 3 * it) + .587 * pu(px, 3 * it + 1) + .114 * pu(px, 3 * it + 2)).toInt() }
-
-    // mask A: bright paper (Otsu threshold)
+// Otsu: best brightness threshold between paper and background
+private fun otsu(y: IntArray): Int {
     val hist = DoubleArray(256)
-    for (v in Y) hist[v]++
+    for (v in y) hist[v]++
+    val n = y.size.toDouble()
     var sum = 0.0
     for (v in 0..255) sum += v * hist[v]
-    var wB = 0.0; var sB = 0.0; var best = -1.0; var th = 128
+    var wB = 0.0
+    var sB = 0.0
+    var best = -1.0
+    var th = 128
     for (v in 0..255) {
         wB += hist[v]
         if (wB == 0.0) continue
@@ -50,143 +47,115 @@ fun detectQuad(src: Bitmap): Quad? {
         val s = wB * wF * d * d
         if (s > best) { best = s; th = v }
     }
-    val mA = ByteArray(n) { if (Y[it] > th) 1 else 0 }
-
-    // mask B: colour far from the border colour
-    val f = max(2, (min(w, h) * .03).roundToInt())
-    val bs = ArrayList<Int>()
-    for (j in 0 until h) for (i in 0 until w) if (i < f || j < f || i >= w - f || j >= h - f) bs.add(j * w + i)
-    fun med(c: Int): Int { val v = bs.map { pu(px, 3 * it + c) }.sorted(); return v[v.size shr 1] }
-    val bg0 = med(0); val bg1 = med(1); val bg2 = med(2)
-    fun dist(p: Int): Int = abs(pu(px, 3 * p) - bg0) + abs(pu(px, 3 * p + 1) - bg1) + abs(pu(px, 3 * p + 2) - bg2)
-    val bd = bs.map { dist(it) }.sorted()
-    val tB = max(50.0, bd[(bd.size * .95).toInt()] * 1.5)
-    val mB = ByteArray(n) { if (dist(it) > tB) 1 else 0 }
-
-    val ra = analyseMask(mA, w, h)
-    val rb = analyseMask(mB, w, h)
-    val pick = if (ra != null && rb != null) (if (rb.second > ra.second) rb else ra) else (ra ?: rb)
-    return pick?.first
+    return th
 }
 
-private fun analyseMask(m0: ByteArray, w: Int, h: Int): Pair<Quad, Double>? {
+// ---------- auto crop ----------
+// 1) dark pixels connected to the border = background
+// 2) the largest remaining blob = paper (text holes inside paper stay paper)
+// 3) smallest tilted rectangle around that blob = page corners
+fun detectQuad(src: Bitmap): Quad? {
+    val k = 320f / max(src.width, src.height)
+    val w = max(2, (src.width * k).roundToInt())
+    val h = max(2, (src.height * k).roundToInt())
+    val small = Bitmap.createScaledBitmap(src, w, h, true)
+    val px = small.toRgb()
     val n = w * h
-    // close small gaps, fill text holes, then erode to cut thin bridges
-    val mm = boxMorph(boxMorph(m0, w, h, 2, false), w, h, 2, true)
 
-    // flood fill the background from the border; anything not reached is paper/object
-    val out = BooleanArray(n)
-    val st = ArrayDeque<Int>()
-    fun push(o: Int) { if (mm[o].toInt() == 0 && !out[o]) { out[o] = true; st.addLast(o) } }
-    for (i in 0 until w) { push(i); push((h - 1) * w + i) }
-    for (j in 0 until h) { push(j * w); push(j * w + w - 1) }
-    while (st.isNotEmpty()) {
-        val o = st.removeLast()
-        val i = o % w
-        val j = o / w
-        if (i > 0) push(o - 1)
-        if (i < w - 1) push(o + 1)
-        if (j > 0) push(o - w)
-        if (j < h - 1) push(o + w)
-    }
-    val m = boxMorph(ByteArray(n) { if (out[it]) 0 else 1 }, w, h, 5, true)
+    val Y = IntArray(n) { (.299 * pu(px, 3 * it) + .587 * pu(px, 3 * it + 1) + .114 * pu(px, 3 * it + 2)).toInt() }
+    val th = otsu(Y)
 
-    // largest connected component
-    val seen = BooleanArray(n)
-    var bestPts: ArrayList<Int>? = null
-    for (s0 in 0 until n) {
-        if (m[s0].toInt() == 0 || seen[s0]) continue
-        val pts = ArrayList<Int>()
-        val s = ArrayDeque<Int>()
-        s.addLast(s0); seen[s0] = true
-        while (s.isNotEmpty()) {
-            val o = s.removeLast()
-            pts.add(o)
-            val i = o % w
-            if (i > 0 && m[o - 1].toInt() == 1 && !seen[o - 1]) { seen[o - 1] = true; s.addLast(o - 1) }
-            if (i < w - 1 && m[o + 1].toInt() == 1 && !seen[o + 1]) { seen[o + 1] = true; s.addLast(o + 1) }
-            if (o >= w && m[o - w].toInt() == 1 && !seen[o - w]) { seen[o - w] = true; s.addLast(o - w) }
-            if (o < n - w && m[o + w].toInt() == 1 && !seen[o + w]) { seen[o + w] = true; s.addLast(o + w) }
+    // 1) flood the dark background from the border
+    val bg = BooleanArray(n)
+    val stack = IntArray(n)
+    var sp = 0
+    fun seed(o: Int) {
+        if (!bg[o] && Y[o] <= th) {
+            bg[o] = true
+            stack[sp++] = o
         }
-        val cur = bestPts
-        if (cur == null || pts.size > cur.size) bestPts = pts
     }
-    val pts = bestPts ?: return null
-    if (pts.size < n * .12 || pts.size > n * .97) return null
-
-    // four extreme corners of the blob
-    var tlX = 0; var tlY = 0; var tlS = Int.MAX_VALUE
-    var brX = 0; var brY = 0; var brS = Int.MIN_VALUE
-    var trX = 0; var trY = 0; var trD = Int.MIN_VALUE
-    var blX = 0; var blY = 0; var blD = Int.MAX_VALUE
-    var cx = 0.0; var cy = 0.0
-    for (o in pts) {
+    for (i in 0 until w) { seed(i); seed((h - 1) * w + i) }
+    for (j in 0 until h) { seed(j * w); seed(j * w + w - 1) }
+    while (sp > 0) {
+        val o = stack[--sp]
         val i = o % w
         val j = o / w
-        val s = i + j
-        val d = i - j
-        cx += i; cy += j
-        if (s < tlS) { tlS = s; tlX = i; tlY = j }
-        if (s > brS) { brS = s; brX = i; brY = j }
-        if (d > trD) { trD = d; trX = i; trY = j }
-        if (d < blD) { blD = d; blX = i; blY = j }
+        if (i > 0) seed(o - 1)
+        if (i < w - 1) seed(o + 1)
+        if (j > 0) seed(o - w)
+        if (j < h - 1) seed(o + w)
     }
-    cx /= pts.size; cy /= pts.size
 
-    // push each corner slightly outward so the crop keeps the page edge
-    val grow = 6.0
-    fun outward(x: Int, y: Int): PointF {
-        val dx = x - cx
-        val dy = y - cy
-        val l = hypot(dx, dy).let { if (it == 0.0) 1.0 else it }
-        return PointF(
-            (x + dx / l * grow).coerceIn(0.0, (w - 1).toDouble()).toFloat(),
-            (y + dy / l * grow).coerceIn(0.0, (h - 1).toDouble()).toFloat()
+    // 2) largest paper blob
+    val seen = BooleanArray(n)
+    val q = IntArray(n)
+    var bestPts = IntArray(0)
+    for (s0 in 0 until n) {
+        if (bg[s0] || seen[s0]) continue
+        var head = 0
+        var tail = 0
+        q[tail++] = s0
+        seen[s0] = true
+        while (head < tail) {
+            val o = q[head++]
+            val i = o % w
+            val j = o / w
+            if (i > 0 && !bg[o - 1] && !seen[o - 1]) { seen[o - 1] = true; q[tail++] = o - 1 }
+            if (i < w - 1 && !bg[o + 1] && !seen[o + 1]) { seen[o + 1] = true; q[tail++] = o + 1 }
+            if (j > 0 && !bg[o - w] && !seen[o - w]) { seen[o - w] = true; q[tail++] = o - w }
+            if (j < h - 1 && !bg[o + w] && !seen[o + w]) { seen[o + w] = true; q[tail++] = o + w }
+        }
+        if (tail > bestPts.size) bestPts = q.copyOf(tail)
+    }
+    val cnt = bestPts.size
+    if (cnt < n * 0.08 || cnt > n * 0.98) return null
+
+    // 3) smallest-area tilted rectangle around the blob (try every degree)
+    val xs = FloatArray(cnt) { (bestPts[it] % w).toFloat() }
+    val ys = FloatArray(cnt) { (bestPts[it] / w).toFloat() }
+    var bestArea = Double.MAX_VALUE
+    var bestC: List<Pair<Double, Double>> = emptyList()
+    for (deg in 0 until 90) {
+        val a = Math.toRadians(deg.toDouble())
+        val c = cos(a)
+        val s = sin(a)
+        var minU = Double.MAX_VALUE
+        var maxU = -Double.MAX_VALUE
+        var minV = Double.MAX_VALUE
+        var maxV = -Double.MAX_VALUE
+        for (t in 0 until cnt) {
+            val u = xs[t] * c + ys[t] * s
+            val v = -xs[t] * s + ys[t] * c
+            if (u < minU) { minU = u }
+            if (u > maxU) { maxU = u }
+            if (v < minV) { minV = v }
+            if (v > maxV) { maxV = v }
+        }
+        val area = (maxU - minU) * (maxV - minV)
+        if (area < bestArea) {
+            bestArea = area
+            bestC = listOf(minU to minV, maxU to minV, maxU to maxV, minU to maxV)
+                .map { (u, v) -> (u * c - v * s) to (u * s + v * c) }
+        }
+    }
+    if (bestArea < n * 0.08 || bestArea > n * 0.97) return null
+
+    // order the corners TL, TR, BR, BL
+    val mx = bestC.sumOf { it.first } / 4.0
+    val my = bestC.sumOf { it.second } / 4.0
+    val byAngle = bestC.sortedBy { atan2(it.second - my, it.first - mx) }
+    val start = byAngle.indices.minByOrNull { byAngle[it].first + byAngle[it].second }!!
+    val ordered = (0 until 4).map { byAngle[(start + it) % 4] }
+    return ordered.map {
+        PointF(
+            (it.first / w * 100).toFloat().coerceIn(0f, 100f),
+            (it.second / h * 100).toFloat().coerceIn(0f, 100f)
         )
     }
-    val ql = listOf(
-        outward(tlX, tlY), outward(trX, trY), outward(brX, brY), outward(blX, blY)
-    )
-
-    var ar = 0.0
-    for (i in 0 until 4) {
-        val p = ql[i]
-        val r = ql[(i + 1) % 4]
-        ar += (p.x * r.y - r.x * p.y).toDouble()
-    }
-    ar = abs(ar) / 2
-    if (ar < n * .1) return null
-
-    val fill = min(1.0, pts.size / ar)
-    val score = fill * (.6 + .4 * min(1.0, ar / (n * .6)))
-    return Pair(ql.map { PointF(it.x / w * 100f, it.y / h * 100f) }, score)
 }
 
-private fun boxMorph(m: ByteArray, w: Int, h: Int, r: Int, erode: Boolean): ByteArray {
-    val t = ByteArray(w * h)
-    val o = ByteArray(w * h)
-    for (j in 0 until h) for (i in 0 until w) {
-        var v = if (erode) 1 else 0
-        for (d in -r..r) {
-            val x = i + d
-            val p = if (x < 0 || x >= w) 0 else m[j * w + x].toInt()
-            if (erode) { if (p == 0) { v = 0; break } } else if (p == 1) { v = 1; break }
-        }
-        t[j * w + i] = v.toByte()
-    }
-    for (j in 0 until h) for (i in 0 until w) {
-        var v = if (erode) 1 else 0
-        for (d in -r..r) {
-            val y = j + d
-            val p = if (y < 0 || y >= h) 0 else t[y * w + i].toInt()
-            if (erode) { if (p == 0) { v = 0; break } } else if (p == 1) { v = 1; break }
-        }
-        o[j * w + i] = v.toByte()
-    }
-    return o
-}
-
-// ---------- perspective warp: port of warpQuad (bilinear) ----------
+// ---------- perspective warp (bilinear) ----------
 fun warpQuad(src: Bitmap, q: Quad): Bitmap {
     val W = src.width
     val H = src.height
