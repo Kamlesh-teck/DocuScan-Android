@@ -22,35 +22,37 @@ private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine {
     addOnFailureListener { cont.resumeWithException(it) }
 }
 
-// Tesseract ko model ki real file path chahiye, isliye assets se ek baar copy karte hain
-private fun tessDataRoot(ctx: Context, lang: String): String {
+// Tesseract ko model ki file folder ke roop mein chahiye: <root>/tessdata/guj.traineddata
+private fun tessRoot(ctx: Context, lang: String): File {
     val root = File(ctx.filesDir, "tess")
     val td = File(root, "tessdata").apply { mkdirs() }
-    val f = File(td, "$lang.traineddata")
-    if (!f.exists()) {
+    val target = File(td, "$lang.traineddata")
+    if (!target.exists() || target.length() == 0L) {
         ctx.assets.open("tessdata/$lang.traineddata").use { input ->
-            f.outputStream().use { input.copyTo(it) }
+            target.outputStream().use { input.copyTo(it) }
         }
     }
-    return root.absolutePath
+    return root
+}
+
+private suspend fun recognizeGujarati(ctx: Context, bmp: Bitmap): String = withContext(Dispatchers.Default) {
+    val root = tessRoot(ctx, "guj")
+    val api = TessBaseAPI()
+    try {
+        // tessdata_fast ki files sirf LSTM engine ke saath chalti hain, isliye LSTM mode zaroori hai
+        if (!api.init(root.absolutePath, "guj", TessBaseAPI.OEM_LSTM_ONLY)) {
+            throw IllegalStateException("Gujarati model load nahi hua")
+        }
+        api.setImage(bmp)
+        api.getUTF8Text() ?: ""
+    } finally {
+        api.end()
+    }
 }
 
 // English aur Hindi: ML Kit (device par). Gujarati: Tesseract (bundled model).
 suspend fun recognizeText(ctx: Context, bmp: Bitmap, lang: OcrLang): String {
-    if (lang == OcrLang.GUJARATI) {
-        return withContext(Dispatchers.Default) {
-            val api = TessBaseAPI()
-            try {
-                if (!api.init(tessDataRoot(ctx, "guj"), "guj")) {
-                    throw IllegalStateException("Gujarati model load nahi hua")
-                }
-                api.setImage(bmp)
-                api.getUTF8Text() ?: ""
-            } finally {
-                api.end()
-            }
-        }
-    }
+    if (lang == OcrLang.GUJARATI) return recognizeGujarati(ctx, bmp)
 
     val recognizer = when (lang) {
         OcrLang.LATIN -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
