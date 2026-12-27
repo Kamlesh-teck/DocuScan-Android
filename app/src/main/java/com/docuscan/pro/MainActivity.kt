@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
 }
 
 class ScanState(initOpt: PdfOptions) {
