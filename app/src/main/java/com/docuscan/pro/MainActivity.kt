@@ -40,6 +40,7 @@ import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import java.io.ByteArrayOutputStream
 
 private val ZOOMS = listOf(0.5f, 0.75f, 1f, 1.5f, 2f, 3f)
 
@@ -159,18 +160,29 @@ private fun DocuScanApp(settings: AppSettings) {
         }
     }
 
-    fun exportJpg(all: Boolean) {
+    fun exportImg(all: Boolean, png: Boolean) {
         val snap = if (all) s.pages.toList() else listOfNotNull(s.page)
         if (snap.isEmpty()) return
         val f = fname(s.name)
         val q = s.opt.quality
-        task("Saving JPG…") {
+        val ext = if (png) "png" else "jpg"
+        val mime = if (png) "image/png" else "image/jpeg"
+        task("Saving $ext…") {
             snap.forEachIndexed { i, p ->
-                val bytes = withContext(Dispatchers.Default) { jpegBytes(renderPage(p, 2800), q) }
-                val file = if (snap.size > 1) "$f-${i + 1}.jpg" else "$f.jpg"
-                withContext(Dispatchers.IO) { saveToDownloads(ctx, file, "image/jpeg", bytes) }
+                val bytes = withContext(Dispatchers.Default) {
+                    val bmp = renderPage(p, 2800)
+                    ByteArrayOutputStream().also {
+                        bmp.compress(
+                            if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
+                            if (png) 100 else q,
+                            it
+                        )
+                    }.toByteArray()
+                }
+                val file = if (snap.size > 1) "$f-${i + 1}.$ext" else "$f.$ext"
+                withContext(Dispatchers.IO) { saveToDownloads(ctx, file, mime, bytes) }
             }
-            "${snap.size} JPG saved to Downloads"
+            "${snap.size} $ext saved to Downloads"
         }
     }
 
