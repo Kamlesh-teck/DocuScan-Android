@@ -10,16 +10,18 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import android.graphics.PointF
 
 enum class Filter { ORIG, ENH, E2, GRAY, BW }
 
 data class EditPage(
     val source: Bitmap,
-    val rot: Int = 0,          // 0, 90, 180, 270
-    val bright: Int = 100,     // 50..150
-    val contrast: Int = 100,   // 50..200
+    val rot: Int = 0,
+    val bright: Int = 100,
+    val contrast: Int = 100,
     val filter: Filter = Filter.ENH,
-    val warp: Bitmap? = null   // perspective-corrected image (Phase 2 crop)
+    val warp: Bitmap? = null,          // perspective-corrected image (from crop)
+    val quad: List<PointF>? = null     // crop corners in % (TL, TR, BR, BL)
 )
 
 // ---------- pixel helpers: RGB bytes, written like Uint8ClampedArray (round + clamp) ----------
