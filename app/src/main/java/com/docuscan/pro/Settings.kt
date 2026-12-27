@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import androidx.compose.foundation.horizontalScroll
 
 class AppSettings(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("docuscan", Context.MODE_PRIVATE)
