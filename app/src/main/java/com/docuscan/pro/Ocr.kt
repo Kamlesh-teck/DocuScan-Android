@@ -40,7 +40,7 @@ private suspend fun recognizeGujarati(ctx: Context, bmp: Bitmap): String = withC
     val api = TessBaseAPI()
     try {
         // tessdata_fast ki files sirf LSTM engine ke saath chalti hain, isliye LSTM mode zaroori hai
-        if (!api.init(root.absolutePath, "guj", TessBaseAPI.OEM_LSTM_ONLY)) {
+        if (!api.init(root.absolutePath, "guj", 1)) { // 1 = LSTM only engine
             throw IllegalStateException("Gujarati model load nahi hua")
         }
         api.setImage(bmp)
