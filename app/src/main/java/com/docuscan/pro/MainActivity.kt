@@ -94,7 +94,7 @@ private fun newCameraUri(ctx: Context): Uri {
 private suspend fun loadPage(ctx: Context, uri: Uri): EditPage = withContext(Dispatchers.IO) {
     val bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { dec, info, _ ->
         dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        val k = min(1f, 3600f / max(info.size.width, info.size.height))
+        val k = min(1f, 2800f / max(info.size.width, info.size.height))
         if (k < 1f) dec.setTargetSize((info.size.width * k).roundToInt(), (info.size.height * k).roundToInt())
     }
     EditPage(bmp)
@@ -395,7 +395,7 @@ private fun ScanTab(
             return@LaunchedEffect
         }
         delay(60)
-        preview = withContext(Dispatchers.Default) { renderPage(page, if (hi) 1600 else 1000) }
+        preview = withContext(Dispatchers.Default) { renderPage(page, if (hi) 1400 else 800) }
     }
 
     Column(
