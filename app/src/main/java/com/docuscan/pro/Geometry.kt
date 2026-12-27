@@ -2,15 +2,19 @@ package com.docuscan.pro
 
 import android.graphics.Bitmap
 import android.graphics.PointF
+import org.opencv.android.Utils
+import org.opencv.core.Mat
+import org.opencv.core.MatOfPoint
+import org.opencv.core.MatOfPoint2f
+import org.opencv.core.Point
+import org.opencv.core.Size
+import org.opencv.imgproc.Imgproc
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 // Crop corners TL, TR, BR, BL in PERCENT of image size
 typealias Quad = List<PointF>
@@ -26,131 +30,60 @@ fun isFullQuad(q: Quad): Boolean {
 private fun pu(a: ByteArray, i: Int): Int = a[i].toInt() and 0xFF
 private fun pc(v: Double): Byte = v.roundToInt().coerceIn(0, 255).toByte()
 
-// Otsu: best brightness threshold between paper and background
-private fun otsu(y: IntArray): Int {
-    val hist = DoubleArray(256)
-    for (v in y) hist[v]++
-    val n = y.size.toDouble()
-    var sum = 0.0
-    for (v in 0..255) sum += v * hist[v]
-    var wB = 0.0
-    var sB = 0.0
-    var best = -1.0
-    var th = 128
-    for (v in 0..255) {
-        wB += hist[v]
-        if (wB == 0.0) continue
-        val wF = n - wB
-        if (wF == 0.0) break
-        sB += v * hist[v]
-        val d = sB / wB - (sum - sB) / wF
-        val s = wB * wF * d * d
-        if (s > best) { best = s; th = v }
-    }
-    return th
-}
-
-// ---------- auto crop ----------
-// 1) dark pixels connected to the border = background
-// 2) the largest remaining blob = paper (text holes inside paper stay paper)
-// 3) smallest tilted rectangle around that blob = page corners
+// ---------- auto crop (OpenCV): page ke kinare edges se, phir 4 corners ----------
 fun detectQuad(src: Bitmap): Quad? {
-    val k = 320f / max(src.width, src.height)
+    val k = min(1.0, 900.0 / max(src.width, src.height))
     val w = max(2, (src.width * k).roundToInt())
     val h = max(2, (src.height * k).roundToInt())
     val small = Bitmap.createScaledBitmap(src, w, h, true)
-    val px = small.toRgb()
-    val n = w * h
 
-    val Y = IntArray(n) { (.299 * pu(px, 3 * it) + .587 * pu(px, 3 * it + 1) + .114 * pu(px, 3 * it + 2)).toInt() }
-    val th = otsu(Y)
+    val rgba = Mat()
+    Utils.bitmapToMat(small, rgba)
+    val gray = Mat()
+    Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+    Imgproc.GaussianBlur(gray, gray, Size(5.0, 5.0), 0.0)
+    val edges = Mat()
+    Imgproc.Canny(gray, edges, 60.0, 180.0)
+    Imgproc.dilate(edges, edges, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0)))
 
-    // 1) flood the dark background from the border
-    val bg = BooleanArray(n)
-    val stack = IntArray(n)
-    var sp = 0
-    fun seed(o: Int) {
-        if (!bg[o] && Y[o] <= th) {
-            bg[o] = true
-            stack[sp++] = o
+    val contours = ArrayList<MatOfPoint>()
+    Imgproc.findContours(edges, contours, Mat(), Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+    contours.sortByDescending { Imgproc.contourArea(it) }
+
+    val imgArea = w.toDouble() * h
+    var found: List<Point>? = null
+    var fallback: List<Point>? = null
+    for (c in contours.take(8)) {
+        val area = Imgproc.contourArea(c)
+        if (area < imgArea * 0.15) break
+        val c2 = MatOfPoint2f(*c.toArray())
+        val peri = Imgproc.arcLength(c2, true)
+        val approx = MatOfPoint2f()
+        Imgproc.approxPolyDP(c2, approx, 0.02 * peri, true)
+        if (approx.rows() == 4) {
+            found = approx.toArray().toList()
+            break
+        }
+        if (fallback == null) {
+            val box = Array(4) { Point() }
+            Imgproc.minAreaRect(c2).points(box)
+            fallback = box.toList()
         }
     }
-    for (i in 0 until w) { seed(i); seed((h - 1) * w + i) }
-    for (j in 0 until h) { seed(j * w); seed(j * w + w - 1) }
-    while (sp > 0) {
-        val o = stack[--sp]
-        val i = o % w
-        val j = o / w
-        if (i > 0) seed(o - 1)
-        if (i < w - 1) seed(o + 1)
-        if (j > 0) seed(o - w)
-        if (j < h - 1) seed(o + w)
-    }
+    rgba.release()
+    gray.release()
+    edges.release()
 
-    // 2) largest paper blob
-    val seen = BooleanArray(n)
-    val q = IntArray(n)
-    var bestPts = IntArray(0)
-    for (s0 in 0 until n) {
-        if (bg[s0] || seen[s0]) continue
-        var head = 0
-        var tail = 0
-        q[tail++] = s0
-        seen[s0] = true
-        while (head < tail) {
-            val o = q[head++]
-            val i = o % w
-            val j = o / w
-            if (i > 0 && !bg[o - 1] && !seen[o - 1]) { seen[o - 1] = true; q[tail++] = o - 1 }
-            if (i < w - 1 && !bg[o + 1] && !seen[o + 1]) { seen[o + 1] = true; q[tail++] = o + 1 }
-            if (j > 0 && !bg[o - w] && !seen[o - w]) { seen[o - w] = true; q[tail++] = o - w }
-            if (j < h - 1 && !bg[o + w] && !seen[o + w]) { seen[o + w] = true; q[tail++] = o + w }
-        }
-        if (tail > bestPts.size) bestPts = q.copyOf(tail)
-    }
-    val cnt = bestPts.size
-    if (cnt < n * 0.08 || cnt > n * 0.98) return null
-
-    // 3) smallest-area tilted rectangle around the blob (try every degree)
-    val xs = FloatArray(cnt) { (bestPts[it] % w).toFloat() }
-    val ys = FloatArray(cnt) { (bestPts[it] / w).toFloat() }
-    var bestArea = Double.MAX_VALUE
-    var bestC: List<Pair<Double, Double>> = emptyList()
-    for (deg in 0 until 90) {
-        val a = Math.toRadians(deg.toDouble())
-        val c = cos(a)
-        val s = sin(a)
-        var minU = Double.MAX_VALUE
-        var maxU = -Double.MAX_VALUE
-        var minV = Double.MAX_VALUE
-        var maxV = -Double.MAX_VALUE
-        for (t in 0 until cnt) {
-            val u = xs[t] * c + ys[t] * s
-            val v = -xs[t] * s + ys[t] * c
-            if (u < minU) { minU = u }
-            if (u > maxU) { maxU = u }
-            if (v < minV) { minV = v }
-            if (v > maxV) { maxV = v }
-        }
-        val area = (maxU - minU) * (maxV - minV)
-        if (area < bestArea) {
-            bestArea = area
-            bestC = listOf(minU to minV, maxU to minV, maxU to maxV, minU to maxV)
-                .map { (u, v) -> (u * c - v * s) to (u * s + v * c) }
-        }
-    }
-    if (bestArea < n * 0.08 || bestArea > n * 0.97) return null
-
-    // order the corners TL, TR, BR, BL
-    val mx = bestC.sumOf { it.first } / 4.0
-    val my = bestC.sumOf { it.second } / 4.0
-    val byAngle = bestC.sortedBy { atan2(it.second - my, it.first - mx) }
-    val start = byAngle.indices.minByOrNull { byAngle[it].first + byAngle[it].second }!!
-    val ordered = (0 until 4).map { byAngle[(start + it) % 4] }
-    return ordered.map {
+    val p = found ?: fallback ?: return null
+    // TL: x+y sabse chhota, BR: x+y sabse bada, TR: y-x sabse chhota, BL: y-x sabse bada
+    val tl = p.minBy { it.x + it.y }
+    val br = p.maxBy { it.x + it.y }
+    val tr = p.minBy { it.y - it.x }
+    val bl = p.maxBy { it.y - it.x }
+    return listOf(tl, tr, br, bl).map {
         PointF(
-            (it.first / w * 100).toFloat().coerceIn(0f, 100f),
-            (it.second / h * 100).toFloat().coerceIn(0f, 100f)
+            (it.x / w * 100).toFloat().coerceIn(0.0f, 100f),
+            (it.y / h * 100).toFloat().coerceIn(0.0f, 100f)
         )
     }
 }
