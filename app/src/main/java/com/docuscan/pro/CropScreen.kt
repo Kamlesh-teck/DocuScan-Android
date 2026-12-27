@@ -221,11 +221,12 @@ fun CropScreen(
             }
         }
 
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onAuto) { Text("Auto") }
-            OutlinedButton(onClick = { onQuad(defaultQuad()) }) { Text("Reset") }
-            OutlinedButton(onClick = onCancel) { Text("Cancel") }
-            Button(onClick = onApply) { Text("Apply crop") }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = onAuto, modifier = Modifier.weight(1f)) { Text("Auto") }
+            OutlinedButton(onClick = { onQuad(defaultQuad()) }, modifier = Modifier.weight(1f)) { Text("Reset") }
+            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
+            Button(onClick = onApply, modifier = Modifier.weight(1.2f)) { Text("Apply") }
+        }
         }
     }
 }
