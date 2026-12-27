@@ -332,7 +332,7 @@ private fun DocuScanApp(settings: AppSettings) {
                     onPick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     onCrop = { s.crop = s.page?.quad ?: defaultQuad() },
                     onPdf = { exportPdf() },
-                    onJpg = { all -> exportJpg(all) },
+                    onImg = { all, png -> exportImg(all, png) },
                     onSaveLib = { saveLib() },
                     onDelete = {
                         if (s.pages.isNotEmpty()) {
@@ -391,7 +391,7 @@ private fun ScanTab(
     onPick: () -> Unit,
     onCrop: () -> Unit,
     onPdf: () -> Unit,
-    onJpg: (Boolean) -> Unit,
+    onImg: (Boolean, Boolean) -> Unit,
     onSaveLib: () -> Unit,
     onDelete: () -> Unit,
     onClear: () -> Unit
