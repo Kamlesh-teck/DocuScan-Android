@@ -70,5 +70,5 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
-    implementation("cz.adaptech.tesseract4android:tesseract4android:4.7.0")
+    implementation("com.rmtheis:tess-two:9.1.0")
 }
