@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             ) {
-                Surface(Modifier.fillMaxSize()) { App() }
+                Surface(Modifier.fillMaxSize()) { DocuScanApp() }
             }
         }
     }
@@ -96,7 +96,7 @@ private fun fname(s: String): String =
     s.trim().ifEmpty { "Scan" }.replace(Regex("""[\\/:*?"<>|]"""), "-")
 
 @Composable
-private fun App() {
+private fun DocuScanApp() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
